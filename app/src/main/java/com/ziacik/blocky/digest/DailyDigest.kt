@@ -51,7 +51,7 @@ internal class DigestSettings(private val context: Context) {
 		val saved = synchronized(stateLock) {
 			val editor = state.edit()
 			if (sender != state.getString("sender", null) || recipient != state.getString("recipient", null)) {
-				editor.remove("known").remove("lastDay").putString("startDay", LocalDate.now().toString())
+				editor.remove("known").putString("startDay", LocalDate.now().toString())
 			}
 			editor.putString("sender", sender).putString("recipient", recipient)
 				.putString("session", UUID.randomUUID().toString()).putBoolean("active", true)

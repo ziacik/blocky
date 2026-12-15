@@ -120,7 +120,8 @@ vhodných podmienok. Za jeden miestny deň sa odošle nanajvýš jeden prijatý
 prehľad a bez zmien sa nič neposiela. Po výpadku sa neodoslané údaje
 zahrnú do ďalšieho prehľadu. Export začína od dátumu zapnutia vrátane
 účteniek z toho istého dňa; staršie účtenky sa neodosielajú. Zmena dvojice
-odosielateľ/príjemca začína nový export od aktuálneho dňa.
+odosielateľ/príjemca začína nový export od aktuálneho dňa, ale denný limit
+platí aj po zmene.
 
 Predmet: `[Dotmail Digest] Bločky YYYY-MM-DD`. UTF-8 príloha
 `blocky-YYYY-MM-DD.csv` má riadok `receipt` za každú novú alebo
