@@ -74,6 +74,8 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.ziacik.blocky.categorization.ExpenseTaxonomy
 import com.ziacik.blocky.data.ExpenseMonth
+import com.ziacik.blocky.digest.DigestSettings
+import com.ziacik.blocky.digest.DigestSettingsPanel
 import com.ziacik.blocky.data.wolt.WoltSyncScheduler
 import com.ziacik.blocky.model.CategoryTotal
 import com.ziacik.blocky.model.ItemListEntry
@@ -122,6 +124,7 @@ class MainActivity : ComponentActivity() {
 		enableEdgeToEdge()
 
 		WoltSyncScheduler.disable(this)
+		DigestSettings(this).ensureScheduled()
 
 		val scanner = GmsBarcodeScanning.getClient(
 			this,
@@ -232,6 +235,7 @@ class MainActivity : ComponentActivity() {
 					)
 
 					MainScreen.Settings -> SettingsScreen(
+						digestSettings = { DigestSettingsPanel(this@MainActivity) },
 						state = state,
 						onBack = viewModel::back,
 						onConnectWolt = {
@@ -911,6 +915,7 @@ private fun SummaryItemsScreen(
 
 @Composable
 private fun SettingsScreen(
+	digestSettings: @Composable () -> Unit,
 	state: MainUiState,
 	onBack: () -> Unit,
 	onConnectWolt: () -> Unit,
@@ -950,6 +955,8 @@ private fun SettingsScreen(
 			contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 32.dp),
 			verticalArrangement = Arrangement.spacedBy(30.dp),
 		) {
+			item { digestSettings() }
+
 			item {
 				Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
 					SectionLabel("ZDROJE")

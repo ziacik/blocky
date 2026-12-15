@@ -106,3 +106,42 @@ Ak nie je nastavený ani API key ani endpoint, alebo kategorizácia zlyhá, impo
 ```
 
 CI beží na push a pull request do `master`, spúšťa unit testy, build a ukladá debug APK ako GitHub Actions artifact.
+
+## Denný CSV prehľad do Dotmailu
+
+V **Nastavenia → Dotmail** zadaj e-mail Google účtu pridaného v zariadení
+a cieľovú e-mailovú adresu. Vyber **Povoliť denné odosielanie** a potvrď
+povolenie v Google. Predvolene je odosielanie vypnuté. Na zariadení sú
+potrebné Služby Google Play. Appka nežiada heslo a neukladá prístupové tokeny.
+
+WorkManager môže odoslať prvý prehľad po zapnutí. Čas ďalších kontrol nie
+je garantovaný: Android môže prácu odložiť až do pripojenia k sieti a
+vhodných podmienok. Za jeden miestny deň sa odošle nanajvýš jeden prijatý
+prehľad a bez zmien sa nič neposiela. Po výpadku sa neodoslané údaje
+zahrnú do ďalšieho prehľadu. Export začína od dátumu zapnutia vrátane
+účteniek z toho istého dňa; staršie účtenky sa neodosielajú. Zmena dvojice
+odosielateľ/príjemca začína nový export od aktuálneho dňa.
+
+Predmet: `[Dotmail Digest] Bločky YYYY-MM-DD`. UTF-8 príloha
+`blocky-YYYY-MM-DD.csv` má riadok `receipt` za každú novú alebo
+zmenenú účtenku a riadky `item` za jej položky (sumy v eurocentoch,
+dátum ISO 8601). Pri spracovaní nahraď predchádzajúce riadky s tým istým
+`receipt_id`, nesčítavaj riadky `receipt` spolu s `item`. ID položky je
+odvodené od účtenky a poradia položky; pri zmene poradia nahraď účtenku
+ako celok. Export neobsahuje pôvodné ID, surové účtenky, QR kódy ani
+prihlasovacie údaje. Odstránenia sa neodosielajú.
+
+Pri odobratí povolenia obnov súhlas v nastaveniach. Ak appka nevie, či
+Gmail správu prijal, prehľad automaticky nezopakuje. Skontroluj Odoslané
+v Gmaile a v nastaveniach potom povoľ pokračovanie bez opakovania.
+Vypnutie zastaví ďalšie pokusy; už odoslanú správu nemožno stiahnuť.
+
+### Nastavenie pre zostavenia
+
+V Google Cloud povoľ Gmail API, priprav obrazovku súhlasu so scope
+`https://www.googleapis.com/auth/gmail.send` a vytvor OAuth klienta typu
+Android pre `com.ziacik.blocky` so SHA-1 certifikátu, ktorý podpisuje
+dané APK (pre debug a release samostatne). Pre režim Testing pridaj
+odosielajúci Google účet medzi testovacích používateľov. Pre verejné
+použitie dokonči potrebné overenie Google OAuth. APK nepotrebuje žiadny
+OAuth client secret. [Dokumentácia Google](https://developer.android.com/identity/authorization)

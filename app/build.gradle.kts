@@ -81,6 +81,7 @@ dependencies {
 	debugImplementation("androidx.compose.ui:ui-tooling")
 
 	implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+	implementation("com.google.android.gms:play-services-auth:22.0.0")
 	implementation("com.google.mlkit:barcode-scanning:17.3.0")
 	implementation("com.google.mlkit:text-recognition:16.0.1")
 	implementation("com.tom-roush:pdfbox-android:2.0.27.0") {

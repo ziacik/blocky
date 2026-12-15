@@ -1,0 +1,190 @@
+package com.ziacik.blocky.digest
+
+import android.accounts.Account
+import android.content.Context
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Scope
+import com.ziacik.blocky.data.BlockyDatabase
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+private const val GMAIL_SEND = "https://www.googleapis.com/auth/gmail.send"
+private const val WORK = "blocky-daily-dotmail"
+internal const val DIGEST_PREFS = "daily-dotmail"
+private val stateLock = Any()
+
+internal fun digestRequest(sender: String): AuthorizationRequest = AuthorizationRequest.builder()
+	.setAccount(Account(sender, "com.google"))
+	.setRequestedScopes(listOf(Scope(GMAIL_SEND)))
+	.setOptOutIncludingGrantedScopes(true)
+	.build()
+
+internal fun AuthorizationResult.digestToken(): String? =
+	accessToken?.takeIf { !hasResolution() && GMAIL_SEND in grantedScopes }
+
+internal class DigestSettings(private val context: Context) {
+	val state = context.getSharedPreferences(DIGEST_PREFS, Context.MODE_PRIVATE)
+
+	fun enable(sender: String, recipient: String): Boolean {
+		val saved = synchronized(stateLock) {
+			val editor = state.edit()
+			if (sender != state.getString("sender", null) || recipient != state.getString("recipient", null)) {
+				editor.remove("known").remove("lastDay").putString("startDay", LocalDate.now().toString())
+			}
+			editor.putString("sender", sender).putString("recipient", recipient)
+				.putString("session", UUID.randomUUID().toString()).putBoolean("active", true)
+				.remove("status").commit()
+		}
+		if (saved) ensureScheduled()
+		return saved
+	}
+
+	fun disable(): Boolean {
+		val saved = synchronized(stateLock) { state.edit().putBoolean("active", false).commit() }
+		if (saved) WorkManager.getInstance(context).cancelUniqueWork(WORK)
+		return saved
+	}
+
+	fun ensureScheduled() {
+		if (!state.getBoolean("active", false)) return
+		val work = PeriodicWorkRequestBuilder<DailyDigestWorker>(1, TimeUnit.DAYS)
+			.setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+			.build()
+		WorkManager.getInstance(context).enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, work)
+	}
+}
+
+class DailyDigestWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+	override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+		val state = DigestSettings(applicationContext).state
+		fun current(session: String): Boolean =
+			state.getBoolean("active", false) && state.getString("session", null) == session
+
+		val session = state.getString("session", null) ?: return@withContext Result.success()
+		if (!current(session) || state.getString("status", null) != null) return@withContext Result.success()
+		val sender = state.getString("sender", null)?.takeIf(::validDigestEmail) ?: return@withContext Result.failure()
+		val recipient = state.getString("recipient", null)?.takeIf(::validDigestEmail) ?: return@withContext Result.failure()
+		val startDay = state.getString("startDay", null)?.let(LocalDate::parse) ?: return@withContext Result.failure()
+		val zone = ZoneId.systemDefault()
+		val today = LocalDate.now(zone)
+		val oldDay = state.getString("lastDay", null)
+		if (!isDigestDue(today, oldDay)) return@withContext Result.success()
+
+		val known = state.getStringSet("known", emptySet()).orEmpty().toSet()
+		val receipts = BlockyDatabase(applicationContext).use { db ->
+			db.receiptSummariesBetween(
+				startDay.atStartOfDay(zone).toInstant().toEpochMilli(),
+				today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+				limit = Int.MAX_VALUE,
+			).mapNotNull { db.receipt(it.id) }
+		}
+		val payload = DigestPayload.create(receipts, zone, known)
+		if (payload.fingerprints.isEmpty()) return@withContext Result.success()
+
+		val auth = suspendCancellableCoroutine { continuation ->
+			Identity.getAuthorizationClient(applicationContext).authorize(digestRequest(sender))
+				.addOnCompleteListener { task ->
+					continuation.resume(task)
+				}
+		}
+		val token = if (auth.isSuccessful) auth.result.digestToken() else null
+		if (token == null) {
+			val code = (auth.exception as? ApiException)?.statusCode
+			if (code == CommonStatusCodes.NETWORK_ERROR || code == CommonStatusCodes.TIMEOUT) return@withContext Result.retry()
+			synchronized(stateLock) { if (current(session)) state.edit().putString("status", "auth").commit() }
+			return@withContext Result.success()
+		}
+
+		val request = gmailMessage(sender, recipient, today, payload.csv)
+		val changed = payload.fingerprints.map { it.substringBefore(':') }.toSet()
+		val updated = known.filterNot { it.substringBefore(':') in changed }.toSet() + payload.fingerprints
+		// Record the attempt before touching the network; process death after this point must not resend.
+		val reserved = synchronized(stateLock) {
+			current(session) && state.edit().putStringSet("known", updated)
+				.putString("lastDay", today.toString()).putString("status", "uncertain").commit()
+		}
+		if (!reserved) return@withContext Result.success()
+
+		val code = try {
+			postGmail(token, request)
+		} catch (_: IOException) {
+			return@withContext Result.success()
+		}
+		val rejected = code in setOf(400, 401, 403, 404, 413, 429)
+		val saved = synchronized(stateLock) {
+			if (!current(session)) false else {
+				val editor = state.edit()
+				when {
+					code in 200..299 -> editor.remove("status")
+					rejected -> {
+						editor.putStringSet("known", known).putString("lastDay", oldDay)
+						when (code) {
+							401, 403 -> editor.putString("status", "auth")
+							429 -> editor.remove("status")
+							else -> editor.putString("status", "rejected")
+						}
+					}
+				}
+				editor.commit()
+			}
+		}
+		if (saved && code == 429) Result.retry() else Result.success()
+	}
+}
+
+private fun gmailMessage(sender: String, recipient: String, date: LocalDate, csv: String): ByteArray {
+	val boundary = UUID.randomUUID().toString()
+	val base64 = Base64.getMimeEncoder()
+	val subject = "[Dotmail Digest] Bločky $date"
+	val mime = listOf(
+		"From: $sender", "To: $recipient",
+		"Subject: =?UTF-8?B?${Base64.getEncoder().encodeToString(subject.toByteArray(Charsets.UTF_8))}?=",
+		"MIME-Version: 1.0", "Content-Type: multipart/mixed; boundary=\"$boundary\"", "",
+		"--$boundary", "Content-Type: text/plain; charset=UTF-8", "", "Daily Blocky CSV digest.", "",
+		"--$boundary", "Content-Type: text/csv; charset=UTF-8", "Content-Transfer-Encoding: base64",
+		"Content-Disposition: attachment; filename=\"blocky-$date.csv\"", "",
+		base64.encodeToString(csv.toByteArray(Charsets.UTF_8)), "--$boundary--", "",
+	).joinToString("\r\n")
+	return JSONObject().put("raw", Base64.getUrlEncoder().withoutPadding().encodeToString(mime.toByteArray(Charsets.UTF_8)))
+		.toString().toByteArray(Charsets.UTF_8)
+}
+
+private fun postGmail(token: String, request: ByteArray): Int {
+	val connection = URL("https://gmail.googleapis.com/gmail/v1/users/me/messages/send").openConnection() as HttpURLConnection
+	return try {
+		connection.instanceFollowRedirects = false
+		connection.connectTimeout = 20_000
+		connection.readTimeout = 20_000
+		connection.requestMethod = "POST"
+		connection.doOutput = true
+		connection.setFixedLengthStreamingMode(request.size)
+		connection.setRequestProperty("Content-Type", "application/json")
+		connection.setRequestProperty("Authorization", "Bearer $token")
+		connection.outputStream.use { it.write(request) }
+		connection.responseCode
+	} finally {
+		connection.disconnect()
+	}
+}
