@@ -113,24 +113,33 @@ class DailyDigestWorker(context: Context, params: WorkerParameters) : CoroutineW
 		if (token == null) {
 			val code = (auth.exception as? ApiException)?.statusCode
 			if (code == CommonStatusCodes.NETWORK_ERROR || code == CommonStatusCodes.TIMEOUT) return@withContext Result.retry()
-			synchronized(stateLock) { if (current(session)) state.edit().putString("status", "auth").commit() }
-			return@withContext Result.success()
+			val recorded = synchronized(stateLock) {
+				!current(session) || state.edit().putString("status", "auth").commit()
+			}
+			return@withContext if (recorded) Result.success() else Result.retry()
 		}
 
 		val request = gmailMessage(sender, recipient, today, payload.csv)
 		val changed = payload.fingerprints.map { it.substringBefore(':') }.toSet()
 		val updated = known.filterNot { it.substringBefore(':') in changed }.toSet() + payload.fingerprints
-		// Record the attempt before touching the network; process death after this point must not resend.
-		val reserved = synchronized(stateLock) {
-			current(session) && state.edit().putStringSet("known", updated)
-				.putString("lastDay", today.toString()).putString("status", "uncertain").commit()
-		}
-		if (!reserved) return@withContext Result.success()
-
 		val code = try {
-			postGmail(token, request)
+			postGmail(token, request) { output ->
+				// Bind the durable reservation to the actual payload write. Disable either
+				// commits first or waits until the payload is already in flight.
+				synchronized(stateLock) {
+					if (!current(session) || state.getString("recipient", null) != recipient ||
+						state.getString("sender", null) != sender || state.getString("status", null) != null
+					) return@synchronized false
+					if (!state.edit().putStringSet("known", updated)
+							.putString("lastDay", today.toString()).putString("status", "uncertain").commit()
+					) throw IOException("Could not save digest delivery attempt")
+					output.write(request)
+					output.close()
+					true
+				}
+			} ?: return@withContext Result.success()
 		} catch (_: IOException) {
-			return@withContext Result.success()
+			return@withContext if (state.getString("status", null) == "uncertain") Result.success() else Result.retry()
 		}
 		val rejected = code in setOf(400, 401, 403, 404, 413, 429)
 		val saved = synchronized(stateLock) {
@@ -171,7 +180,7 @@ private fun gmailMessage(sender: String, recipient: String, date: LocalDate, csv
 		.toString().toByteArray(Charsets.UTF_8)
 }
 
-private fun postGmail(token: String, request: ByteArray): Int {
+private fun postGmail(token: String, request: ByteArray, write: (java.io.OutputStream) -> Boolean): Int? {
 	val connection = URL("https://gmail.googleapis.com/gmail/v1/users/me/messages/send").openConnection() as HttpURLConnection
 	return try {
 		connection.instanceFollowRedirects = false
@@ -182,7 +191,7 @@ private fun postGmail(token: String, request: ByteArray): Int {
 		connection.setFixedLengthStreamingMode(request.size)
 		connection.setRequestProperty("Content-Type", "application/json")
 		connection.setRequestProperty("Authorization", "Bearer $token")
-		connection.outputStream.use { it.write(request) }
+		if (!write(connection.outputStream)) return null
 		connection.responseCode
 	} finally {
 		connection.disconnect()
