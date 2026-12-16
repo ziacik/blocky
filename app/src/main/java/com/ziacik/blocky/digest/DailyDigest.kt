@@ -1,7 +1,9 @@
 package com.ziacik.blocky.digest
 
 import android.accounts.Account
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -35,6 +37,12 @@ private const val WORK = "blocky-daily-dotmail"
 internal const val DIGEST_PREFS = "daily-dotmail"
 private val stateLock = Any()
 
+// The worker must confirm the reservation reached disk before transmitting the CSV.
+// apply() is asynchronous and the KTX edit helper does not return commit's result.
+@SuppressLint("ApplySharedPref", "UseKtx")
+private inline fun SharedPreferences.commitDigestEdit(block: SharedPreferences.Editor.() -> Unit): Boolean =
+	edit().apply(block).commit()
+
 internal fun digestRequest(sender: String): AuthorizationRequest = AuthorizationRequest.builder()
 	.setAccount(Account(sender, "com.google"))
 	.setRequestedScopes(listOf(Scope(GMAIL_SEND)))
@@ -49,20 +57,21 @@ internal class DigestSettings(private val context: Context) {
 
 	fun enable(sender: String, recipient: String): Boolean {
 		val saved = synchronized(stateLock) {
-			val editor = state.edit()
-			if (sender != state.getString("sender", null) || recipient != state.getString("recipient", null)) {
-				editor.remove("known").putString("startDay", LocalDate.now().toString())
+			state.commitDigestEdit {
+				if (sender != state.getString("sender", null) || recipient != state.getString("recipient", null)) {
+					remove("known").putString("startDay", LocalDate.now().toString())
+				}
+				putString("sender", sender).putString("recipient", recipient)
+					.putString("session", UUID.randomUUID().toString()).putBoolean("active", true)
+					.remove("status")
 			}
-			editor.putString("sender", sender).putString("recipient", recipient)
-				.putString("session", UUID.randomUUID().toString()).putBoolean("active", true)
-				.remove("status").commit()
 		}
 		if (saved) ensureScheduled()
 		return saved
 	}
 
 	fun disable(): Boolean {
-		val saved = synchronized(stateLock) { state.edit().putBoolean("active", false).commit() }
+		val saved = synchronized(stateLock) { state.commitDigestEdit { putBoolean("active", false) } }
 		if (saved) WorkManager.getInstance(context).cancelUniqueWork(WORK)
 		return saved
 	}
@@ -114,7 +123,7 @@ class DailyDigestWorker(context: Context, params: WorkerParameters) : CoroutineW
 			val code = (auth.exception as? ApiException)?.statusCode
 			if (code == CommonStatusCodes.NETWORK_ERROR || code == CommonStatusCodes.TIMEOUT) return@withContext Result.retry()
 			val recorded = synchronized(stateLock) {
-				!current(session) || state.edit().putString("status", "auth").commit()
+				!current(session) || state.commitDigestEdit { putString("status", "auth") }
 			}
 			return@withContext if (recorded) Result.success() else Result.retry()
 		}
@@ -130,9 +139,11 @@ class DailyDigestWorker(context: Context, params: WorkerParameters) : CoroutineW
 					if (!current(session) || state.getString("recipient", null) != recipient ||
 						state.getString("sender", null) != sender || state.getString("status", null) != null
 					) return@synchronized false
-					if (!state.edit().putStringSet("known", updated)
-							.putString("lastDay", today.toString()).putString("status", "uncertain").commit()
-					) throw IOException("Could not save digest delivery attempt")
+					val reserved = state.commitDigestEdit {
+						putStringSet("known", updated)
+							.putString("lastDay", today.toString()).putString("status", "uncertain")
+					}
+					if (!reserved) throw IOException("Could not save digest delivery attempt")
 					output.write(request)
 					output.close()
 					true
@@ -143,20 +154,18 @@ class DailyDigestWorker(context: Context, params: WorkerParameters) : CoroutineW
 		}
 		val rejected = code in setOf(400, 401, 403, 404, 413, 429)
 		val saved = synchronized(stateLock) {
-			if (!current(session)) false else {
-				val editor = state.edit()
+			current(session) && state.commitDigestEdit {
 				when {
-					code in 200..299 -> editor.remove("status")
+					code in 200..299 -> remove("status")
 					rejected -> {
-						editor.putStringSet("known", known).putString("lastDay", oldDay)
+						putStringSet("known", known).putString("lastDay", oldDay)
 						when (code) {
-							401, 403 -> editor.putString("status", "auth")
-							429 -> editor.remove("status")
-							else -> editor.putString("status", "rejected")
+							401, 403 -> putString("status", "auth")
+							429 -> remove("status")
+							else -> putString("status", "rejected")
 						}
 					}
 				}
-				editor.commit()
 			}
 		}
 		if (saved && code == 429) Result.retry() else Result.success()

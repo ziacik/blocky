@@ -70,9 +70,9 @@ dependencies {
 	androidTestImplementation(composeBom)
 
 	implementation("androidx.activity:activity-compose:1.13.0")
-	implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
-	implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-	implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.0")
+	implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+	implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+	implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
 	implementation("androidx.work:work-runtime-ktx:2.12.0")
 	implementation("androidx.compose.material3:material3")
 	implementation("androidx.compose.material:material-icons-extended")
@@ -90,6 +90,6 @@ dependencies {
 	}
 
 	testImplementation("junit:junit:4.13.2")
-	testImplementation("org.json:json:20260814")
-	testImplementation("org.robolectric:robolectric:4.17")
+	testImplementation("org.json:json:20261213")
+	testImplementation("org.robolectric:robolectric:4.18.1")
 }
