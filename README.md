@@ -118,10 +118,17 @@ WorkManager môže odoslať prvý prehľad po zapnutí. Čas ďalších kontrol 
 je garantovaný: Android môže prácu odložiť až do pripojenia k sieti a
 vhodných podmienok. Za jeden miestny deň sa odošle nanajvýš jeden prijatý
 prehľad a bez zmien sa nič neposiela. Po výpadku sa neodoslané údaje
-zahrnú do ďalšieho prehľadu. Export začína od dátumu zapnutia vrátane
-účteniek z toho istého dňa; staršie účtenky sa neodosielajú. Zmena dvojice
-odosielateľ/príjemca začína nový export od aktuálneho dňa, ale denný limit
+zahrnú do ďalšieho prehľadu. Pri novom zapnutí sa exportuje celá história,
+potom len nové a zmenené účtenky. Existujúce zapnuté nastavenia si ponechajú
+pôvodný dátum, kým používateľ nevyberie **Zahrnúť a odoslať celú históriu**.
+Už exportované nezmenené účtenky sa neopakujú. Zmena dvojice
+odosielateľ/príjemca začína nový export celej histórie, ale denný limit
 platí aj po zmene.
+
+Tlačidlo **Odoslať teraz** naplánuje okamžitú kontrolu cez WorkManager,
+stále s podmienkou pripojenia a najviac jedného prehľadu denne.
+Nastavenia zobrazujú čas a počet účteniek posledného odoslania potvrdeného
+Gmail API (nie potvrdenie doručenia príjemcovi).
 
 Predmet: `[Dotmail Digest] Bločky YYYY-MM-DD`. UTF-8 príloha
 `blocky-YYYY-MM-DD.csv` má riadok `receipt` za každú novú alebo

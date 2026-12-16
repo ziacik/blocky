@@ -13,6 +13,9 @@ internal fun validDigestEmail(value: String): Boolean =
 internal fun isDigestDue(today: LocalDate, lastSentDay: String?): Boolean =
 	lastSentDay == null || today.isAfter(LocalDate.parse(lastSentDay))
 
+internal fun digestStartInclusive(startDay: String?, zone: ZoneId): Long =
+	startDay?.let { LocalDate.parse(it).atStartOfDay(zone).toInstant().toEpochMilli() } ?: Long.MIN_VALUE
+
 private fun digestHash(value: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(
 	MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)),
 )
