@@ -1,0 +1,2 @@
+# Bločky daily digest
+Send new or updated receipt rows as a daily CSV to the configured mailbox, only after explicit local opt-in and Google authorization for gmail.send. Use the Android AuthorizationClient and Gmail REST API; no web backend, account passwords, or refresh tokens. WorkManager waits for connectivity. Stop on unknown delivery rather than risk a second email. Do not send any mail from tests.
