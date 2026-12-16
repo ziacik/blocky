@@ -7,7 +7,9 @@ import android.content.SharedPreferences
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -34,6 +36,7 @@ import org.json.JSONObject
 
 private const val GMAIL_SEND = "https://www.googleapis.com/auth/gmail.send"
 private const val WORK = "blocky-daily-dotmail"
+private const val IMMEDIATE_WORK = "blocky-dotmail-now"
 internal const val DIGEST_PREFS = "daily-dotmail"
 private val stateLock = Any()
 
@@ -59,8 +62,9 @@ internal class DigestSettings(private val context: Context) {
 		val saved = synchronized(stateLock) {
 			state.commitDigestEdit {
 				if (sender != state.getString("sender", null) || recipient != state.getString("recipient", null)) {
-					remove("known").putString("startDay", LocalDate.now().toString())
+					remove("known").remove("startDay").remove("lastSentAt").remove("lastSentCount")
 				}
+				if (!state.getBoolean("active", false)) remove("startDay")
 				putString("sender", sender).putString("recipient", recipient)
 					.putString("session", UUID.randomUUID().toString()).putBoolean("active", true)
 					.remove("status")
@@ -72,8 +76,30 @@ internal class DigestSettings(private val context: Context) {
 
 	fun disable(): Boolean {
 		val saved = synchronized(stateLock) { state.commitDigestEdit { putBoolean("active", false) } }
-		if (saved) WorkManager.getInstance(context).cancelUniqueWork(WORK)
+		if (saved) {
+			val manager = WorkManager.getInstance(context)
+			manager.cancelUniqueWork(WORK)
+			manager.cancelUniqueWork(IMMEDIATE_WORK)
+		}
 		return saved
+	}
+
+	fun includeHistory(): Boolean = synchronized(stateLock) {
+		state.getBoolean("active", false) && state.getString("status", null) == null &&
+			state.commitDigestEdit {
+				remove("startDay").putString("session", UUID.randomUUID().toString())
+			}
+	}
+
+	fun requestNow(): Boolean {
+		if (!state.getBoolean("active", false) || state.getString("status", null) != null ||
+			!isDigestDue(LocalDate.now(), state.getString("lastDay", null))
+		) return false
+		val work = OneTimeWorkRequestBuilder<DailyDigestWorker>()
+			.setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+			.build()
+		WorkManager.getInstance(context).enqueueUniqueWork(IMMEDIATE_WORK, ExistingWorkPolicy.KEEP, work)
+		return true
 	}
 
 	fun ensureScheduled() {
@@ -95,7 +121,7 @@ class DailyDigestWorker(context: Context, params: WorkerParameters) : CoroutineW
 		if (!current(session) || state.getString("status", null) != null) return@withContext Result.success()
 		val sender = state.getString("sender", null)?.takeIf(::validDigestEmail) ?: return@withContext Result.failure()
 		val recipient = state.getString("recipient", null)?.takeIf(::validDigestEmail) ?: return@withContext Result.failure()
-		val startDay = state.getString("startDay", null)?.let(LocalDate::parse) ?: return@withContext Result.failure()
+		val startDay = state.getString("startDay", null)
 		val zone = ZoneId.systemDefault()
 		val today = LocalDate.now(zone)
 		val oldDay = state.getString("lastDay", null)
@@ -104,7 +130,7 @@ class DailyDigestWorker(context: Context, params: WorkerParameters) : CoroutineW
 		val known = state.getStringSet("known", emptySet()).orEmpty().toSet()
 		val receipts = BlockyDatabase(applicationContext).use { db ->
 			db.receiptSummariesBetween(
-				startDay.atStartOfDay(zone).toInstant().toEpochMilli(),
+				digestStartInclusive(startDay, zone),
 				today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
 				limit = Int.MAX_VALUE,
 			).mapNotNull { db.receipt(it.id) }
@@ -137,7 +163,8 @@ class DailyDigestWorker(context: Context, params: WorkerParameters) : CoroutineW
 				// commits first or waits until the payload is already in flight.
 				synchronized(stateLock) {
 					if (!current(session) || state.getString("recipient", null) != recipient ||
-						state.getString("sender", null) != sender || state.getString("status", null) != null
+						state.getString("sender", null) != sender || state.getString("status", null) != null ||
+						!isDigestDue(today, state.getString("lastDay", null))
 					) return@synchronized false
 					val reserved = state.commitDigestEdit {
 						putStringSet("known", updated)
@@ -156,7 +183,8 @@ class DailyDigestWorker(context: Context, params: WorkerParameters) : CoroutineW
 		val saved = synchronized(stateLock) {
 			current(session) && state.commitDigestEdit {
 				when {
-					code in 200..299 -> remove("status")
+					code in 200..299 -> remove("status").putLong("lastSentAt", System.currentTimeMillis())
+						.putInt("lastSentCount", payload.fingerprints.size)
 					rejected -> {
 						putStringSet("known", known).putString("lastDay", oldDay)
 						when (code) {
