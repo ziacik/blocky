@@ -28,6 +28,8 @@ import com.google.android.gms.common.api.ApiException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 internal fun DigestSettingsPanel(activity: Activity) {
@@ -38,6 +40,9 @@ internal fun DigestSettingsPanel(activity: Activity) {
 	var recipient by rememberSaveable { mutableStateOf(preferences.getString("recipient", null).orEmpty()) }
 	var active by remember { mutableStateOf(preferences.getBoolean("active", false)) }
 	var status by remember { mutableStateOf(preferences.getString("status", null)) }
+	var limitedHistory by remember { mutableStateOf(preferences.contains("startDay")) }
+	var lastSentAt by remember { mutableStateOf(preferences.getLong("lastSentAt", 0L)) }
+	var lastSentCount by remember { mutableStateOf(preferences.getInt("lastSentCount", 0)) }
 	var waitingForGoogle by rememberSaveable { mutableStateOf(false) }
 	var busy by remember { mutableStateOf(false) }
 	val scope = rememberCoroutineScope()
@@ -47,6 +52,9 @@ internal fun DigestSettingsPanel(activity: Activity) {
 		val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
 			active = preferences.getBoolean("active", false)
 			status = preferences.getString("status", null)
+			limitedHistory = preferences.contains("startDay")
+			lastSentAt = preferences.getLong("lastSentAt", 0L)
+			lastSentCount = preferences.getInt("lastSentCount", 0)
 		}
 		preferences.registerOnSharedPreferenceChangeListener(listener)
 		onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -77,7 +85,12 @@ internal fun DigestSettingsPanel(activity: Activity) {
 
 	Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
 		Text("DOTMAIL · DENNÝ CSV PREHĽAD")
-		Text("Bločky od dnešného dňa: obchod, dátum, položky, kategórie a sumy. Raz denne pri pripojení, iba pri zmenách.")
+		Text(if (active && limitedHistory) {
+			"Bločky od dátumu zapnutia. Celú históriu môžeš zahrnúť nižšie."
+		} else {
+			"Prvý prehľad zahŕňa celú históriu bločkov. Ďalšie prehľady iba nové a zmenené bločky."
+		})
+		Text("Odosiela sa obchod, dátum, položky, kategórie a sumy. Najviac raz denne pri pripojení.")
 		OutlinedTextField(sender, { sender = it }, Modifier.fillMaxWidth(), enabled = !active && !busy && !waitingForGoogle,
 			singleLine = true, label = { Text("Google účet odosielateľa v tomto zariadení") })
 		OutlinedTextField(recipient, { recipient = it }, Modifier.fillMaxWidth(), enabled = !active && !busy && !waitingForGoogle,
@@ -117,6 +130,31 @@ internal fun DigestSettingsPanel(activity: Activity) {
 			}
 		}
 		if (active) {
+			if (lastSentAt > 0L) {
+				Text("Posledné úspešné odoslanie: ${DateFormat.getDateTimeInstance().format(Date(lastSentAt))} · počet bločkov: $lastSentCount")
+			} else {
+				Text("Zatiaľ bez zaznamenaného úspešného odoslania.")
+			}
+			if (limitedHistory) {
+				Button(enabled = !busy && !waitingForGoogle && status == null, onClick = {
+					scope.launch {
+						busy = true
+						val saved = withContext(Dispatchers.IO) {
+							settings.includeHistory().also { if (it) settings.requestNow() }
+						}
+						busy = false
+						message = if (saved) "Celá história je zahrnutá do ďalšieho prehľadu." else "Nepodarilo sa zahrnúť celú históriu."
+					}
+				}) { Text("Zahrnúť a odoslať celú históriu") }
+			}
+			Button(enabled = !busy && !waitingForGoogle && status == null, onClick = {
+				scope.launch {
+					busy = true
+					val requested = withContext(Dispatchers.IO) { settings.requestNow() }
+					busy = false
+					message = if (requested) "Kontrola neodoslaných bločkov je naplánovaná." else "Odoslanie teraz nie je možné (denný limit alebo pozastavenie)."
+				}
+			}) { Text("Odoslať teraz") }
 			Text("Vypnutie nezruší prehľad, ktorý sa už odosiela.")
 			Button(enabled = !busy && !waitingForGoogle, onClick = {
 				scope.launch {
