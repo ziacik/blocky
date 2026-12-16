@@ -22,6 +22,19 @@ class DigestPayloadTest {
 		assertFalse(isDigestDue(LocalDate.parse("2026-12-15"), "2026-12-16"))
 		assertTrue(isDigestDue(LocalDate.parse("2026-12-17"), "2026-12-16"))
 	}
+	@Test fun fullHistoryHasNoLowerDateBoundAndLegacySelectionIsPreserved() {
+		assertEquals(Long.MIN_VALUE, digestStartInclusive(null, ZoneOffset.UTC))
+		assertEquals(0L, digestStartInclusive("1970-01-01", ZoneOffset.UTC))
+	}
+	@Test fun expandingHistoryDoesNotResendAlreadyExportedReceipts() {
+		val old = Receipt("old", "Old shop", 0, 100, emptyList(), "")
+		val recent = Receipt("recent", "Recent shop", 86400000, 200, emptyList(), "")
+		val known = DigestPayload.create(listOf(recent), ZoneOffset.UTC, emptySet()).fingerprints
+		val backfill = DigestPayload.create(listOf(old, recent), ZoneOffset.UTC, known)
+		assertEquals(1, backfill.fingerprints.size)
+		assertTrue(backfill.csv.contains("Old shop"))
+		assertFalse(backfill.csv.contains("Recent shop"))
+	}
 	@Test fun rejectsAddressHeaderInjection() {
 		assertFalse(validDigestEmail("a@example.com\r\nBcc: other@example.com"))
 		assertTrue(validDigestEmail("a+digest@example.com"))
